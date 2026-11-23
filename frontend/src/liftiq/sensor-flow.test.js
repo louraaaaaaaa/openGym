@@ -160,6 +160,10 @@ describe('controller with the simulated sensor', () => {
     expect(fail(mk('NotFoundError', 'No Bluetooth devices in range.'))).toMatch(/No sensor found/)
     expect(fail(mk('SecurityError', 'Failed to execute requestDevice'))).toMatch(/https/)
     expect(fail(mk('NotFoundError', 'Bluetooth adapter not available.'))).toContain('NotFoundError: Bluetooth adapter not available.')
+    const g = fail(mk('NotFoundError', 'Web Bluetooth API globally disabled.'))
+    expect(g).toMatch(/switched off in this browser/)
+    expect(g).not.toMatch(/Bluetooth is off or not available/)
+    expect(g).toContain('NotFoundError: Web Bluetooth API globally disabled.')
   })
 })
 

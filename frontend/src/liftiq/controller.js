@@ -18,6 +18,9 @@ export function fail(error) {
   const name = error && error.name ? String(error.name) : ''
   const raw = `${name ? name + ': ' : ''}${msg}`
   if (/cancelled|canceled|user cancel/i.test(msg)) return `No sensor chosen. (${raw})`
+  if (/globally disabled/i.test(msg)) {
+    return `Web Bluetooth is switched off in this browser (a browser setting or an organisation policy), not on your computer. In Chrome open chrome://settings/content/bluetoothDevices and choose "Sites can ask to connect to Bluetooth devices" (Edge: edge://settings/content/bluetoothDevices); if it is greyed out, check chrome://policy. Embedded or in-app browsers also block it: use normal Chrome or Edge. (${raw})`
+  }
   if (/adapter not available|bluetooth.*(off|disabled|unavailable)/i.test(msg)) {
     return `Bluetooth is off or not available. Turn Bluetooth on and try again. (${raw})`
   }
