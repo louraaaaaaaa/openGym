@@ -9,8 +9,11 @@ export const RAW_UUID = "5c0de0a1-7b3e-4f0a-9b6e-2d1c8a52f001";
 // [capabilities u16 LE][firmware version string, NUL padded, 16 bytes] = 20 bytes.
 // Absent on older firmware; the app must work without it (docs/PROTOCOL.md).
 export const INFO_UUID = "5c0de0a1-7b3e-4f0a-9b6e-2d1c8a52f002";
+// Session log (protocol 1.2): see session-log-protocol.js.
+export const SESSION_UUID = "5c0de0a1-7b3e-4f0a-9b6e-2d1c8a52f003";
 export const INFO_LENGTH = 20;
 export const CAPABILITY_RAW_CAPTURE = 0x0001;
+export const CAPABILITY_SESSION_LOG = 0x0002;
 // Firmware advertises "LiftIQ-XXXX" (last two BT MAC bytes); older firmware
 // advertised the fixed name below.
 export const DEVICE_NAME_PREFIX = "LiftIQ";

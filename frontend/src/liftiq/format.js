@@ -18,3 +18,9 @@ export function clock(sec) {
   const m = Math.floor(s / 60)
   return m + ':' + (s - m * 60).toFixed(1).padStart(4, '0')
 }
+
+// m:ss in whole seconds (session times, rests)
+export function mmss(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0))
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+}

@@ -45,12 +45,16 @@ Upstream files touched (keep this list in step with the grep):
 - `frontend/src/views/settings-pages.js`: no "Reset demo data" search row when standalone.
 - `frontend/src/views/Workout.jsx` (P1, 2 hunks): import of `liftiq/menu.js` and one spread of `liftiqSetItems(...)`
   as the first item of the set menu (`openSetMenu`). Empty list unless the integration is on.
+- `frontend/src/views/Workout.jsx` (station sessions, 1 more hunk + the import): `...liftiqExerciseItems(...)` as the first
+  item of the exercise menu's "Today" section ("Sensor session"). Empty list unless the integration is on.
 - `frontend/src/views/Settings.jsx` (P1, 2 more hunks): import and `<LiftiqSettingsSection />` at the end of the
   Settings root (renders nothing unless the integration is on).
 
 New files (no merge conflicts possible):
 
-- `frontend/src/liftiq/` (`fork.js`, `StandaloneRows.jsx`, and the P1 integration, see "LiftIQ sensor integration (P1 spike)")
+- `frontend/src/liftiq/` (`fork.js`, `StandaloneRows.jsx`, the P1 integration, see "LiftIQ sensor integration (P1 spike)",
+  and station sessions: `SessionSheet.jsx`, `session-review.js`, session methods in `controller.js`, session log in
+  `sim-transport.js`; design in the LiftIQ repo, `docs/SESSION_RECORDING_DESIGN.md`)
 - `frontend/public/liftiq-sim/` (the simulator recording, 114 kB CSV)
 - `docs/liftiq/P1_SPIKE.md` (flow and owner test checklist)
 - `.github/workflows/pages-liftiq.yml`
@@ -166,3 +170,13 @@ sync merge and a JSON backup (`vbt-survival.test.jsx`). No whitelist needed a pa
 Needs https (the Pages site) or localhost, Chrome on Android, Bluetooth and location-free pairing via the browser chooser:
 open the app, Settings > LiftIQ sensor > Connect sensor, pick `LiftIQ-XXXX`. Push the `liftiq` branch and re-run the Pages
 workflow first. iPhone Safari has no Web Bluetooth; the app says so.
+
+## Station sessions (stage 3)
+
+Exercise menu > "Sensor session": connect, say where the sensor sits and who trains in which order, Start. The sensor (firmware
+`liftiq-fw s0.5`, protocol 1.2) logs every set of every person to its flash; the phone can be put away. Stop downloads the session
+(lost chunks are asked for again), splits it into sets (`splitSession` of the vendored package), assigns them in turn (one tap on a
+name changes it and re-flows the rest), and "Save my N sets" writes the user's sets into the exercise's rows (unfinished rows first,
+then new rows; done, `at` stamped, `vbt` attached; tilt sets carry `vbt.unit: 'deg/s'`). Other people's sets are kept in
+localStorage `liftiq.sessions` (last 30) and in the "Everyone's sets" CSV. Simulator: `?liftiqSim=1&liftiqSpeed=8` records four
+sets of the bundled seated-row recording with rests and drops one download chunk in 50.

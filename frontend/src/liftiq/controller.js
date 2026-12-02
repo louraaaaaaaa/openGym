@@ -5,6 +5,8 @@
 import {
   BleClient, PacketTracker, createStillnessDetector, createLiveCounter, analyzeSet,
   describeBattery, describeInfo, NOTIFY_HZ,
+  SESSION_CMD, SESSION_STATE, SESSION_CHUNK, encodeSessionCommand, parseSessionStatus, parseSessionInfo,
+  parseSessionStream, SessionDownload,
 } from './vendor/liftiq-sensor/index.js'
 import { sensorStore } from './mini-store.js'
 import { simRequested, simSpeed, bluetoothSupport, SUPPORT_TEXT } from './feature.js'
@@ -41,7 +43,7 @@ export function fail(error) {
  * @param {() => number} [o.now]
  * @param {() => {ok: boolean, reason?: string}} [o.support]
  */
-export function createController({ makeTransport, store = sensorStore, now = () => Date.now(), support = bluetoothSupport } = {}) {
+export function createController({ makeTransport, store = sensorStore, now = () => Date.now(), support = bluetoothSupport, timers = globalThis } = {}) {
   let client = null
   let transport = null
   const tracker = new PacketTracker(now)
@@ -58,6 +60,11 @@ export function createController({ makeTransport, store = sensorStore, now = () 
   let review = null
   let firmware = ''
   let intentional = false
+  // station session (on-sensor log): big data stays here, the store only carries phase/status/progress
+  let dl = null
+  let lastChunkAt = 0
+  let watchdog = null
+  let sessionData = null // { header, samples, stream }
 
   const set = patch => store.setState(patch)
   const mode = () => store.getState().mode
@@ -111,10 +118,68 @@ export function createController({ makeTransport, store = sensorStore, now = () 
     const m = mode()
     client = null
     transport = null
-    set({ status: 'idle', battery: null, info: null, name: null, error: m === 'recording' || intentional ? null : 'Sensor disconnected.' })
+    set({ status: 'idle', battery: null, info: null, name: null, sessionSupported: false, error: m === 'recording' || intentional ? null : 'Sensor disconnected.' })
+    // a session keeps recording on the sensor; a download in flight is started again after a reconnect
+    if (sess().phase === 'downloading') { stopWatchdog(); dl = null; setSess({ phase: 'stopped-offline' }) }
     intentional = false
     if (m === 'recording') finishRecording(true)
     else if (m === 'ready') set({ mode: 'idle', ready: { progress: 0, ready: false } })
+  }
+
+  // ---- station session ---------------------------------------------------------------------------
+  const sess = () => store.getState().session
+  const setSess = patch => set({ session: { ...sess(), ...patch } })
+
+  function stopWatchdog() { if (watchdog) timers.clearInterval(watchdog); watchdog = null }
+
+  function finishDownload() {
+    stopWatchdog()
+    try {
+      const stream = dl.assemble()
+      const parsed = parseSessionStream(stream)
+      sessionData = { ...parsed, stream }
+      dl = null
+      setSess({ phase: 'review', error: null })
+    } catch (error) {
+      dl = null
+      setSess({ phase: 'error', error: 'The downloaded session could not be read: ' + (error?.message || error) })
+    }
+  }
+
+  async function requestMissing() {
+    if (!dl || !client) return
+    if (!dl.info) { await client.writeSession(encodeSessionCommand(SESSION_CMD.DOWNLOAD)); return }
+    const missing = dl.missingRanges()
+    if (!missing.length) { finishDownload(); return }
+    const r = missing[0]
+    await client.writeSession(encodeSessionCommand(SESSION_CMD.RESEND, { first: r.first, count: Math.min(r.count, 200) }))
+  }
+
+  function onSessionChunk(chunk) {
+    if (!chunk) return
+    if (chunk.type === SESSION_CHUNK.STATUS) {
+      const st = parseSessionStatus(chunk)
+      if (!st) return
+      const phase = sess().phase
+      const patch = { status: st }
+      // the sensor is recording although this page did not start it (reload, phone away): show it
+      if (st.state === SESSION_STATE.RECORDING && (phase === 'idle' || phase === 'starting')) patch.phase = 'recording'
+      if (st.state === SESSION_STATE.STOPPED && phase === 'stopping') { setSess(patch); void api.sessionDownload(); return }
+      if (st.state === SESSION_STATE.ERROR && phase !== 'idle') { patch.phase = 'error'; patch.error = 'The sensor reported a flash error (code ' + st.error + ').' }
+      setSess(patch)
+      return
+    }
+    if (!dl) return
+    lastChunkAt = now()
+    if (chunk.type === SESSION_CHUNK.INFO) { dl.setInfo(parseSessionInfo(chunk)); setSess({ progress: { received: dl.received, total: dl.total } }); return }
+    if (chunk.type === SESSION_CHUNK.DATA) {
+      if (dl.addChunk(chunk.index, chunk.payload)) setSess({ progress: { received: dl.received, total: dl.total } })
+      return
+    }
+    if (chunk.type === SESSION_CHUNK.DONE) {
+      if (!dl.info) dl.setInfo(parseSessionInfo(chunk))
+      void requestMissing().catch(e => setSess({ phase: 'error', error: fail(e) }))
+    }
   }
 
   function resetLive() {
@@ -154,14 +219,17 @@ export function createController({ makeTransport, store = sensorStore, now = () 
       try {
         // No await before client.connect() on the real path: Web Bluetooth wants the user gesture.
         transport = makeTransport ? await makeTransport() : undefined
-        client = new BleClient({ onPacket, onInvalidPacket: dv => tracker.recordInvalid(dv), onDisconnect, ...(transport ? { transport } : {}) })
+        client = new BleClient({ onPacket, onInvalidPacket: dv => tracker.recordInvalid(dv), onDisconnect, onSessionChunk, ...(transport ? { transport } : {}) })
         tracker.reset()
         await client.connect()
         firmware = client.info?.firmware || ''
         set({
           status: 'connected', name: client.name, simulated: !!transport?.simulated, error: null,
           info: client.info ? describeInfo(client.info) : 'Unknown (firmware without version info)',
+          sessionSupported: client.sessionSupported,
         })
+        // A session may still be running on the sensor (the page was reloaded, or the phone was away).
+        if (client.sessionSupported) void client.readSessionStatus().then(onSessionChunk).catch(() => {})
       } catch (error) {
         client?.disconnect?.()
         client = null; transport = null
@@ -209,6 +277,66 @@ export function createController({ makeTransport, store = sensorStore, now = () 
       releaseScreen()
       samples = []; review = null
       set({ mode: 'idle', count: 0, elapsedS: 0, interrupted: false, ready: { progress: 0, ready: false } })
+    },
+
+    // ---- station session: the sensor logs the whole machine visit, the phone only starts, stops and downloads ----
+    get sessionSupported() { return !!client?.sessionSupported },
+
+    async sessionStart() {
+      if (!client?.sessionSupported) { setSess({ phase: 'error', error: 'This sensor cannot record sessions. Update its firmware (s0.5 or later).' }); return false }
+      sessionData = null
+      setSess({ phase: 'starting', error: null, startedAt: now(), progress: { received: 0, total: 0 } })
+      try {
+        await client.writeSession(encodeSessionCommand(SESSION_CMD.START, { epochS: Math.floor(now() / 1000) }))
+        if (sess().phase === 'starting') setSess({ phase: 'recording' })
+        return true
+      } catch (error) {
+        setSess({ phase: 'error', error: fail(error) })
+        return false
+      }
+    },
+
+    async sessionStop() {
+      if (!client?.sessionSupported) return false
+      setSess({ phase: 'stopping', error: null })
+      try {
+        await client.writeSession(encodeSessionCommand(SESSION_CMD.STOP))
+        return true
+      } catch (error) {
+        setSess({ phase: 'error', error: fail(error) })
+        return false
+      }
+    },
+
+    /** Downloads the stored session (also after a reconnect); asks again for lost chunks until it is complete. */
+    async sessionDownload() {
+      if (!client?.sessionSupported) return false
+      dl = new SessionDownload()
+      lastChunkAt = now()
+      setSess({ phase: 'downloading', error: null, progress: { received: 0, total: 0 } })
+      stopWatchdog()
+      watchdog = timers.setInterval(() => {
+        if (dl && now() - lastChunkAt > 3000) { lastChunkAt = now(); void requestMissing().catch(() => {}) }
+      }, 1000)
+      try {
+        await client.writeSession(encodeSessionCommand(SESSION_CMD.DOWNLOAD))
+        return true
+      } catch (error) {
+        stopWatchdog(); dl = null
+        setSess({ phase: 'error', error: fail(error) })
+        return false
+      }
+    },
+
+    /** { header, samples, stream } of the downloaded session, or null. */
+    sessionResult: () => sessionData,
+
+    /** Back to idle on this page; the session stays stored on the sensor until the next start or an erase. */
+    sessionReset() { stopWatchdog(); dl = null; sessionData = null; setSess({ phase: 'idle', error: null, progress: { received: 0, total: 0 } }) },
+
+    async sessionErase() {
+      if (!client?.sessionSupported) return false
+      try { await client.writeSession(encodeSessionCommand(SESSION_CMD.ERASE)); return true } catch { return false }
     },
 
     get firmware() { return firmware },

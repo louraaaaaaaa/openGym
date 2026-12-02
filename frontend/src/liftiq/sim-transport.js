@@ -7,10 +7,19 @@
 // counter and analysis run exactly as they do with the hardware. Before `beginPlayback()` the sensor
 // "rests": a still stretch of the recording loops. `beginPlayback()` starts the set a few seconds
 // before the first movement; after the last row the sensor rests again.
-import { INFO_UUID, NOTIFY_UUID, RAW_UUID } from './vendor/liftiq-sensor/index.js'
+//
+// Session log (protocol 1.2): START builds a station session from the same recording (SIM_SESSION_SETS sets with still rests in
+// between, taken from the recording's own rest), which "records" at the playback speed; STOP stores it; DOWNLOAD sends it in
+// chunks and drops one chunk in 50 on the first pass, so the app's resend path runs too.
+import {
+  INFO_UUID, NOTIFY_UUID, RAW_UUID, SESSION_UUID, SESSION_CMD, SESSION_STATE, SESSION_CHUNK,
+  encodeSessionStream, chunkSessionStream,
+} from './vendor/liftiq-sensor/index.js'
 
 export const SIM_URL = 'liftiq-sim/seated-row-86c1eceb.csv'
-export const SIM_FIRMWARE = 'sim-0.1'
+export const SIM_FIRMWARE = 'sim-0.2'
+export const SIM_SESSION_SETS = 4
+export const SIM_SESSION_REST_S = 25
 export const SIM_BATTERY_MV = 3900
 const IDLE_ROWS = 100 // 2 s of rest, looped
 const LEAD_ROWS = 150 // 3 s of rest before the first movement
@@ -54,11 +63,33 @@ export function encodePacket(row, seq, { batteryMv = SIM_BATTERY_MV, calibration
   return dv
 }
 
+/** Samples {t, ax, ay, az} of a simulated station session: `sets` copies of the recorded set, still rests in between. Pure. */
+export function buildSimSession(rows, { sets = SIM_SESSION_SETS, restS = SIM_SESSION_REST_S, hz = 50 } = {}) {
+  const set = rows.slice(playbackStart(rows))
+  const out = []
+  const push = r => out.push({ t: Math.round(out.length * (1000 / hz)) / 1000, ax: r.ax, ay: r.ay, az: r.az })
+  const rest = n => { for (let i = 0; i < n; i++) push(rows[i % IDLE_ROWS]) }
+  rest(5 * hz)
+  for (let k = 0; k < sets; k++) {
+    for (const r of set) push(r)
+    rest((k + 1 < sets ? restS : 5) * hz)
+  }
+  return out
+}
+
+/** One chunk as the firmware frames it: [type][index u16 LE][len][payload]. */
+function frame(c) {
+  const b = new Uint8Array(4 + c.length)
+  b[0] = c.type; b[1] = c.index & 0xff; b[2] = c.index >> 8; b[3] = c.length
+  b.set(c.payload, 4)
+  return new DataView(b.buffer)
+}
+
 function infoView() {
   const dv = new DataView(new ArrayBuffer(20))
   dv.setUint8(0, 1)
-  dv.setUint8(1, 1)
-  dv.setUint16(2, 0, true)
+  dv.setUint8(1, 2)
+  dv.setUint16(2, 3, true) // raw capture + session log
   for (let i = 0; i < SIM_FIRMWARE.length; i++) dv.setUint8(4 + i, SIM_FIRMWARE.charCodeAt(i))
   return dv
 }
@@ -82,6 +113,70 @@ export function createSimTransport({ rows, speed = 1, tickMs = 20, timers = glob
   let cursor = 0
   let idle = 0
   const device = { name: 'LiftIQ-SIM0', id: 'liftiq-sim', simulated: true }
+  // session log state
+  let sessNotify = null
+  let sesState = SESSION_STATE.IDLE
+  let sesPlan = null // the samples a running session will have recorded
+  let sesCursor = 0
+  let sesStartEpoch = 0
+  let sesStream = null
+  let sesSamples = 0
+  let sesQueue = []
+  let sesDropped = false
+  let statusSeq = 0
+  let ticks = 0
+
+  const statusChunk = () => {
+    const p = new Uint8Array(20)
+    const v = new DataView(p.buffer)
+    p[0] = sesState
+    const n = sesState === SESSION_STATE.RECORDING ? sesCursor : sesSamples
+    v.setUint32(4, n, true)
+    v.setUint32(8, 233375, true)
+    v.setUint32(12, sesStartEpoch, true)
+    v.setUint32(16, Math.floor(n / 50), true)
+    return { type: SESSION_CHUNK.STATUS, index: statusSeq++ & 0xffff, length: 20, payload: p }
+  }
+  const sendStatus = () => { if (sessNotify && connected) sessNotify(frame(statusChunk())) }
+  const recorded = () => {
+    const out = sesPlan.slice(0, sesCursor)
+    for (let i = out.length; i < sesCursor; i++) out.push({ t: i / 50, ...rows[i % IDLE_ROWS] }) // still after the plan
+    return out
+  }
+  const sessionCommand = bytes => {
+    const cmd = bytes[0]
+    if (cmd === SESSION_CMD.START) {
+      sesStartEpoch = new DataView(bytes.buffer, bytes.byteOffset).getUint32(1, true)
+      sesPlan = buildSimSession(rows); sesCursor = 0; sesState = SESSION_STATE.RECORDING; sesStream = null; sesSamples = 0
+    } else if (cmd === SESSION_CMD.STOP && sesState === SESSION_STATE.RECORDING) {
+      const samples = recorded()
+      sesSamples = samples.length
+      sesStream = encodeSessionStream(samples, { startEpochS: sesStartEpoch })
+      sesState = SESSION_STATE.STOPPED
+    } else if (cmd === SESSION_CMD.DOWNLOAD && sesStream) {
+      sesQueue = chunkSessionStream(sesStream, 180); sesDropped = false; sesState = SESSION_STATE.UPLOADING
+    } else if (cmd === SESSION_CMD.RESEND && sesStream) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset)
+      const all = chunkSessionStream(sesStream, 180)
+      const first = v.getUint16(1, true), count = v.getUint16(3, true)
+      sesQueue = [...all.slice(1 + first, 1 + first + count), all[all.length - 1]]; sesDropped = true; sesState = SESSION_STATE.UPLOADING
+    } else if (cmd === SESSION_CMD.ERASE && sesState !== SESSION_STATE.RECORDING) {
+      sesState = SESSION_STATE.IDLE; sesStream = null; sesSamples = 0
+    }
+    sendStatus()
+  }
+  const sessionTick = () => {
+    if (sesState === SESSION_STATE.RECORDING) sesCursor += speed
+    if (sesState === SESSION_STATE.UPLOADING && sessNotify) {
+      for (let k = 0; k < 6 && sesQueue.length; k++) {
+        const c = sesQueue.shift()
+        if (!sesDropped && c.type === SESSION_CHUNK.DATA && c.index % 50 === 7) continue // a lost notification
+        sessNotify(frame(c))
+      }
+      if (!sesQueue.length) { sesState = SESSION_STATE.STOPPED; sesDropped = true }
+    }
+    if (++ticks % 50 === 0) sendStatus()
+  }
 
   const nextRow = () => {
     if (playing) {
@@ -93,7 +188,9 @@ export function createSimTransport({ rows, speed = 1, tickMs = 20, timers = glob
     return { ...r, phase: 0, repCount: 0 }
   }
   const tick = () => {
-    if (!notify || !connected) return
+    if (!connected) return
+    sessionTick()
+    if (!notify) return
     for (let k = 0; k < speed; k++) notify(encodePacket(nextRow(), seq++))
   }
 
@@ -118,20 +215,27 @@ export function createSimTransport({ rows, speed = 1, tickMs = 20, timers = glob
       return { uuid }
     },
     async startNotifications(characteristic, onValue) {
+      if (characteristic.uuid === SESSION_UUID) { sessNotify = onValue; return }
       if (characteristic.uuid !== NOTIFY_UUID) return
       notify = onValue
       if (!timer) timer = timers.setInterval(tick, tickMs)
     },
     async stopNotifications(characteristic) {
+      if (characteristic.uuid === SESSION_UUID) { sessNotify = null; return }
       if (characteristic.uuid !== NOTIFY_UUID) return
       notify = null
       timers.clearInterval(timer); timer = null
     },
     async readValue(characteristic) {
       if (characteristic.uuid === INFO_UUID) return infoView()
+      if (characteristic.uuid === SESSION_UUID) return frame(statusChunk())
       throw new Error('Not readable.')
     },
-    async writeValue() {},
+    async writeValue(characteristic, bytes) {
+      if (characteristic.uuid === SESSION_UUID) sessionCommand(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+    },
+    // test hooks
+    get sessionState() { return sesState },
     onDisconnect(_device, callback) {
       disconnects.add(callback)
       return () => disconnects.delete(callback)

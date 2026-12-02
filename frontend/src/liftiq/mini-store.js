@@ -38,6 +38,9 @@ export const INITIAL_SENSOR_STATE = {
   counterReady: false,
   elapsedS: 0,
   interrupted: false,
+  sessionSupported: false,
+  // station session (on-sensor log): idle | starting | recording | stopping | downloading | stopped-offline | review | error
+  session: { phase: 'idle', status: null, progress: { received: 0, total: 0 }, error: null, startedAt: null },
 }
 
 // Connection + live state of the sensor. Not persisted, not synced.

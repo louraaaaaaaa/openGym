@@ -7,6 +7,7 @@ import {
   NOTIFY_UUID,
   INFO_UUID,
   RAW_UUID,
+  SESSION_UUID,
   SERVICE_UUID,
   parseInfo,
   WRITE_UUID,
@@ -20,10 +21,13 @@ import { WebBluetoothTransport } from "./web-bluetooth-transport.js";
 // sets). Implements the interface SessionMachine expects: write(bytes), readValue(), isConnected().
 // The default transport is Web Bluetooth; pass `transport` to use another one (Capacitor, a fake).
 export class BleClient {
-  constructor({ onPacket, onInvalidPacket, onDisconnect, onRawChunk = () => {}, transport = new WebBluetoothTransport() }) {
+  constructor({ onPacket, onInvalidPacket, onDisconnect, onRawChunk = () => {}, onSessionChunk = () => {}, transport = new WebBluetoothTransport() }) {
     this.transport = transport;
     this.onRawChunk = onRawChunk;
+    this.onSessionChunk = onSessionChunk;
     this.rawCharacteristic = null;
+    this.sessionCharacteristic = null;
+    this.handleSessionValue = (dataView) => this.onSessionChunk(parseRawChunk(dataView));
     this.info = null;
     this.handleRawValue = (dataView) => this.onRawChunk(parseRawChunk(dataView));
     this.onPacket = onPacket;
@@ -73,6 +77,13 @@ export class BleClient {
       } catch {
         this.rawCharacteristic = null;
       }
+      // Session log characteristic (protocol 1.2): absent on older firmware and on boards without a flash data partition.
+      try {
+        this.sessionCharacteristic = await this.transport.getCharacteristic(device, SERVICE_UUID, SESSION_UUID);
+        await this.transport.startNotifications(this.sessionCharacteristic, this.handleSessionValue);
+      } catch {
+        this.sessionCharacteristic = null;
+      }
       // Optional INFO characteristic (firmware/protocol version). Absent or unreadable on
       // older firmware: that must never fail the connection.
       this.info = null;
@@ -98,7 +109,9 @@ export class BleClient {
     this.offDisconnect = null;
     if (this.notifyCharacteristic) void this.transport.stopNotifications(this.notifyCharacteristic);
     if (this.rawCharacteristic) void this.transport.stopNotifications(this.rawCharacteristic);
+    if (this.sessionCharacteristic) void this.transport.stopNotifications(this.sessionCharacteristic);
     this.rawCharacteristic = null;
+    this.sessionCharacteristic = null;
     this.info = null;
     this.device = null;
     this.notifyCharacteristic = null;
@@ -121,6 +134,21 @@ export class BleClient {
   async readRawStatus() {
     if (!this.rawCharacteristic || !this.isConnected()) return null;
     return parseRawChunk(await this.transport.readValue(this.rawCharacteristic));
+  }
+
+  get sessionSupported() {
+    return Boolean(this.sessionCharacteristic);
+  }
+
+  /** Writes a session command (session-log-protocol.js encodeSessionCommand) to the SESSION characteristic. */
+  async writeSession(bytes) {
+    if (!this.sessionCharacteristic || !this.isConnected()) throw new Error("This sensor cannot log sessions (or is not connected).");
+    await this.transport.writeValue(this.sessionCharacteristic, bytes);
+  }
+
+  async readSessionStatus() {
+    if (!this.sessionCharacteristic || !this.isConnected()) return null;
+    return parseRawChunk(await this.transport.readValue(this.sessionCharacteristic));
   }
 
   async readValue() {

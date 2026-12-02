@@ -29,3 +29,19 @@ export function liftiqSetItems(c) {
     },
   }]
 }
+
+/**
+ * LIFTIQ-FORK: the exercise menu's "Sensor session" item (station session: the sensor stays on the machine for every set of
+ * every person). Empty unless the integration is on. c: { entry, entryIdx, mode, unit, editing }
+ */
+export function liftiqExerciseItems(c) {
+  if (!liftiqEnabled() || c.editing || c.mode !== 'reps') return []
+  return [{
+    icon: 'bolt', accent: true, label: 'Sensor session', sub: 'LiftIQ: all sets, all people, phone away',
+    onClick: () => {
+      void import('./SessionSheet.jsx').then(m => m.openSessionSheet({
+        entryIdx: c.entryIdx, entryId: c.entry.id, unit: c.unit, title: exerciseNameText(exOr(c.entry.id)),
+      }))
+    },
+  }]
+}

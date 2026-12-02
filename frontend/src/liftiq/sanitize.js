@@ -2,6 +2,7 @@
 // Derived numbers only (about 300 bytes): never a raw sample trace. Pure, no DOM, no vendor import.
 export const VBT_VERSION = 1
 export const VBT_ALGORITHM = 'pulses-1' // docs/REP_ANALYSIS.md in the LiftIQ repo
+export const VBT_ALGORITHM_TILT = 'tilt-1' // rotating arm: angular speed (deg/s) and range of motion (deg)
 export const VBT_MAX_REPS = 50
 
 const finite = x => typeof x === 'number' && Number.isFinite(x)
@@ -25,6 +26,12 @@ export function sanitizeVbt(raw) {
   const withSetup = num(raw.repsWithSetup, 0, VBT_MAX_REPS, 0)
   const noSetup = num(raw.repsNoSetup, 0, VBT_MAX_REPS, 0)
   if (!pv.length && withSetup === null && noSetup === null) return null
+  // `unit` 'deg/s' marks a tilt set (rotating arm); missing = m/s, as every set stored before it existed.
+  const deg = raw.unit === 'deg/s'
+  if (deg) {
+    const pvDeg = (Array.isArray(raw.pv) ? raw.pv : []).slice(0, VBT_MAX_REPS).map(x => num(x, 0, 2000, 0)).filter(x => x !== null)
+    pv.splice(0, pv.length, ...pvDeg)
+  }
   const out = {
     v: VBT_VERSION,
     alg: text(raw.alg, 16) || VBT_ALGORITHM,
@@ -32,7 +39,7 @@ export function sanitizeVbt(raw) {
     repsWithSetup: withSetup ?? 0,
     repsNoSetup: noSetup ?? 0,
     setupIncluded: raw.setupIncluded === true,
-    mpv: num(raw.mpv, 0, 10, 2),
+    mpv: deg ? num(raw.mpv, 0, 2000, 0) : num(raw.mpv, 0, 10, 2),
     vlPct: num(raw.vlPct, -100, 100, 1),
     pv,
     upCm: num(raw.upCm, 0, 500, 0),
@@ -44,6 +51,7 @@ export function sanitizeVbt(raw) {
   for (const k of ['mpv', 'vlPct', 'upCm', 'at']) if (out[k] === null) delete out[k]
   if (!out.fw) delete out.fw
   if (!out.pkg) delete out.pkg
+  if (deg) out.unit = 'deg/s'
   return out
 }
 
@@ -51,9 +59,10 @@ export function sanitizeVbt(raw) {
  * The stored object from a review: `metrics` and `reps` of the analysis chosen in the review
  * (setup pull in or out), plus the two detected counts.
  */
-export function buildVbt({ reps, metrics, repsWithSetup, repsNoSetup, setupIncluded, fw, pkg, capturedAt }) {
+export function buildVbt({ reps, metrics, repsWithSetup, repsNoSetup, setupIncluded, fw, pkg, capturedAt, unit }) {
+  const deg = unit === 'deg/s' || unit === 'deg'
   return sanitizeVbt({
-    src: 'liftiq', alg: VBT_ALGORITHM,
+    src: 'liftiq', alg: deg ? VBT_ALGORITHM_TILT : VBT_ALGORITHM, unit: deg ? 'deg/s' : undefined,
     repsWithSetup, repsNoSetup, setupIncluded: !!setupIncluded,
     mpv: metrics?.meanPeakVelocity ?? undefined,
     vlPct: metrics?.velocityLossPct ?? undefined,
@@ -67,5 +76,6 @@ export function buildVbt({ reps, metrics, repsWithSetup, repsNoSetup, setupInclu
 export function vbtLabel(vbt) {
   const v = sanitizeVbt(vbt)
   if (!v || v.mpv === undefined) return ''
-  return v.mpv.toFixed(2) + ' m/s' + (v.vlPct !== undefined ? ', ' + (v.vlPct > 0 ? '-' : '+') + Math.abs(Math.round(v.vlPct)) + '%' : '')
+  const speed = v.unit === 'deg/s' ? Math.round(v.mpv) + ' °/s' : v.mpv.toFixed(2) + ' m/s'
+  return speed + (v.vlPct !== undefined ? ', ' + (v.vlPct > 0 ? '-' : '+') + Math.abs(Math.round(v.vlPct)) + '%' : '')
 }

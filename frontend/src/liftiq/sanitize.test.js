@@ -66,3 +66,19 @@ describe('buildVbt and vbtLabel', () => {
     expect(vbtLabel({ src: 'liftiq', pv: [0.5] })).toBe('')
   })
 })
+
+describe('tilt sets (rotating arm)', () => {
+  it('keeps deg/s values instead of clamping them as m/s, and says so in unit', () => {
+    const v = buildVbt({
+      reps: [{ vPeak: 118.4 }, { vPeak: 121.6 }], metrics: { meanPeakVelocity: 120, velocityLossPct: 4.2, meanUpstrokeCm: 41.3 },
+      repsWithSetup: 3, repsNoSetup: 2, fw: 'f', pkg: '0.1.0', capturedAt: 1, unit: 'deg',
+    })
+    expect(v).toMatchObject({ unit: 'deg/s', alg: 'tilt-1', pv: [118, 122], mpv: 120, upCm: 41 })
+    expect(sanitizeVbt(v)).toEqual(v)
+    expect(vbtLabel(v)).toBe('120 °/s, -4%')
+  })
+
+  it('old sets without a unit stay m/s and unchanged', () => {
+    expect(sanitizeVbt(good).unit).toBeUndefined()
+  })
+})

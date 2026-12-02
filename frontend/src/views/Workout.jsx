@@ -50,7 +50,7 @@ import { MUSCLE_NAME } from '../lib/muscles.js'
 import FocusView from './FocusView.jsx'
 import { SeasonDeco } from '../components/Seasonal.jsx'
 import { entryDbLoad, bellsIn, ownedWeightsFor, stepOwned } from '../lib/dumbbells.js'
-import { liftiqSetItems } from '../liftiq/menu.js' // LIFTIQ-FORK
+import { liftiqSetItems, liftiqExerciseItems } from '../liftiq/menu.js' // LIFTIQ-FORK
 
 // How long after a key starts a hold the same key is not yet its "Done" (#133). A USB button
 // that bounces, or a double press, sends two presses a moment apart: the first starts the hold,
@@ -421,6 +421,8 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
     titleClass: exerciseNameClass(ex),
     sections: [
       { title: t('Today'), items: [
+        // LIFTIQ-FORK: "Sensor session" (empty list unless the LiftIQ integration is on), see liftiq/menu.js
+        ...liftiqExerciseItems({ entry, entryIdx, mode, unit: S.unit, editing }),
         onSwap && { icon: 'swap', label: t('Swap exercise'), onClick: onSwap, disabled: busy },
         // The slot's planned backups (#649), one tap each: the machine is taken, the plan says what next.
         ...(onSwapBackup ? backups.map(b => ({ icon: 'swap', label: t('Swap to {0}', exerciseNameText(b)), sub: t('Planned backup, same sets and reps'), onClick: () => onSwapBackup(b.id), disabled: busy })) : []),

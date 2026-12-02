@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { decodeTelemetry } from './vendor/liftiq-sensor/index.js'
-import { parseSimCsv, createSimTransport, encodePacket, playbackStart } from './sim-transport.js'
+import { parseSimCsv, createSimTransport, encodePacket, playbackStart, SIM_FIRMWARE } from './sim-transport.js'
 import { createController, fail } from './controller.js'
 import { createMiniStore, INITIAL_SENSOR_STATE } from './mini-store.js'
 import { pickAnalysis, vbtFromReview, writeBack, defaultIncludeSetup } from './review.js'
@@ -98,7 +98,7 @@ describe('controller with the simulated sensor', () => {
     expect(pickAnalysis(review, true).count).toBe(6)
 
     const vbt = vbtFromReview(review, false, '0.1.0')
-    expect(vbt).toMatchObject({ src: 'liftiq', repsNoSetup: 5, repsWithSetup: 6, setupIncluded: false, pkg: '0.1.0', fw: 'sim-0.1' })
+    expect(vbt).toMatchObject({ src: 'liftiq', repsNoSetup: 5, repsWithSetup: 6, setupIncluded: false, pkg: '0.1.0', fw: SIM_FIRMWARE })
     expect(vbt.pv).toHaveLength(5)
     expect(vbt.mpv).toBeGreaterThan(0.4)
     expect(sanitizeVbt(vbt)).toEqual(vbt)
