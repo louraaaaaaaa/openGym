@@ -9,7 +9,7 @@ import {
   parseSessionStream, SessionDownload,
 } from './vendor/liftiq-sensor/index.js'
 import { sensorStore } from './mini-store.js'
-import { simRequested, simSpeed, bluetoothSupport, SUPPORT_TEXT } from './feature.js'
+import { simRequested, simSpeed, simData, bluetoothSupport, SUPPORT_TEXT } from './feature.js'
 
 export const MAX_SAMPLES = 50 * 60 * 10 // 10 minutes at 50 Hz: a set never takes that long
 
@@ -351,7 +351,7 @@ export function getSensor() {
   if (!singleton) {
     singleton = createController({
       makeTransport: simRequested()
-        ? async () => (await import('./sim-transport.js')).loadSimTransport({ speed: simSpeed() })
+        ? async () => (await import('./sim-transport.js')).loadSimTransport({ speed: simSpeed(), data: simData() })
         : undefined,
     })
   }

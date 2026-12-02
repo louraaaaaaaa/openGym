@@ -17,6 +17,8 @@ import {
 } from './vendor/liftiq-sensor/index.js'
 
 export const SIM_URL = 'liftiq-sim/seated-row-86c1eceb.csv'
+// ?liftiqSimData=lat: a lat pulldown set on a lever arm (LiftIQ tests/fixtures/gym-2026-11-23-rotary, 8 reps + the pull from rest)
+export const SIM_URLS = { row: SIM_URL, lat: 'liftiq-sim/lat-pulldown-2026-11-23-set2.csv' }
 export const SIM_FIRMWARE = 'sim-0.2'
 export const SIM_SESSION_SETS = 4
 export const SIM_SESSION_REST_S = 25
@@ -26,7 +28,7 @@ const LEAD_ROWS = 150 // 3 s of rest before the first movement
 
 /** Rows ({ax, ay, az, phase, repCount}) from a LiftIQ session CSV text. Pure. */
 export function parseSimCsv(text) {
-  const lines = String(text).split(/\r?\n/).filter(l => l.trim())
+  const lines = String(text).split(/\r?\n/).filter(l => l.trim() && !l.startsWith('#')) // '# key: value' header lines
   const head = lines.shift().split(',')
   const col = name => head.indexOf(name)
   const c = { ax: col('ax_m_s2'), ay: col('ay_m_s2'), az: col('az_m_s2'), phase: col('phase_id'), rep: col('rep_count') }
@@ -244,8 +246,8 @@ export function createSimTransport({ rows, speed = 1, tickMs = 20, timers = glob
 }
 
 /** Fetch the bundled recording and build the transport (the browser path). */
-export async function loadSimTransport({ speed = 1 } = {}) {
-  const url = new URL(SIM_URL, typeof document !== 'undefined' ? document.baseURI : 'http://localhost/')
+export async function loadSimTransport({ speed = 1, data = 'row' } = {}) {
+  const url = new URL(SIM_URLS[data] || SIM_URL, typeof document !== 'undefined' ? document.baseURI : 'http://localhost/')
   const res = await fetch(url)
   if (!res.ok) throw new Error('Could not load the simulated recording (' + res.status + ').')
   return createSimTransport({ rows: parseSimCsv(await res.text()), speed })

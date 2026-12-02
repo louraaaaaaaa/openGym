@@ -11,6 +11,8 @@ import { sanitizeVbt } from './sanitize.js'
 const CSV = readFileSync(new URL('../../public/liftiq-sim/seated-row-86c1eceb.csv', import.meta.url), 'utf8')
 const rows = parseSimCsv(CSV)
 const SET_REPS = 5 // the recorded seated-row set: 5 reps plus a setup pull (LiftIQ tests/fixtures golden)
+const LAT = parseSimCsv(readFileSync(new URL('../../public/liftiq-sim/lat-pulldown-2026-11-23-set2.csv', import.meta.url), 'utf8'))
+const LAT_REPS = 8 // golden: reps without the pull from rest
 
 // timers the test drives by hand; the controller's watchdog and the simulator share them
 function manualTimers() {
@@ -118,3 +120,18 @@ describe('station session with the simulated sensor', () => {
     expect(out.map(s => [s.w, s.r, s.done])).toEqual([[50, SET_REPS, true], [50, SET_REPS, true]])
   })
 })
+
+describe('rotating arm (lat pulldown lever) session', () => {
+  it('the simulated lat pulldown session splits into its sets with the tilt method and the golden rep count', () => {
+    const plan = buildSimSession(LAT, { sets: 3 })
+    const split = analyzeSession(plan, { mount: 'rotary' })
+    const sets = split.sets.filter(s => s.isSet)
+    expect(sets.map(s => s.repCount)).toEqual([LAT_REPS, LAT_REPS, LAT_REPS])
+    expect(sets.every(s => s.analysis.method === 'tilt')).toBe(true)
+    const rows = reviewRows(split, { people: [ME, 'Miguel'] })
+    expect(rows.map(r => r.unit)).toEqual(['°/s', '°/s', '°/s'])
+    const out = planWrite([], rows.filter(r => r.personIdx === 0), split, { sessionStartMs: 0 })
+    expect(out.every(s => s.vbt.unit === 'deg/s' && s.r === LAT_REPS)).toBe(true)
+  })
+})
+

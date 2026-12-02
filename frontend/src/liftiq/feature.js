@@ -31,6 +31,12 @@ export function simSpeed() {
   return Number.isFinite(n) && n >= 1 ? Math.min(8, Math.round(n)) : 1
 }
 
+// ?liftiqSimData=lat plays a rotating-arm (lat pulldown) recording instead of the seated row.
+export function simData() {
+  const v = readParam('liftiqSimData')
+  return v === 'lat' ? 'lat' : 'row'
+}
+
 export function liftiqEnabled() {
   if (STANDALONE || simRequested()) return true
   try { return storage('localStorage')?.getItem(ENABLED_KEY) === '1' } catch { return false }

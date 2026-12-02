@@ -40,7 +40,7 @@ export function liftiqExerciseItems(c) {
     icon: 'bolt', accent: true, label: 'Sensor session', sub: 'LiftIQ: all sets, all people, phone away',
     onClick: () => {
       void import('./SessionSheet.jsx').then(m => m.openSessionSheet({
-        entryIdx: c.entryIdx, entryId: c.entry.id, unit: c.unit, title: exerciseNameText(exOr(c.entry.id)),
+        entryIdx: c.entryIdx, entryId: c.entry.id, unit: c.unit, title: exerciseNameText(exOr(c.entry.id)), equipment: exOr(c.entry.id).eq || '',
       }))
     },
   }]

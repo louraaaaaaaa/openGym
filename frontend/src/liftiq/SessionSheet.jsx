@@ -1,9 +1,10 @@
 // LIFTIQ-FORK: "Sensor session" bottom sheet (new file). The sensor stays on the machine for every set of every person;
 // the phone is needed to start and, at the end, to stop, download and review. Stages:
-//   Connect -> Setup (how the sensor is mounted, who trains in which order) -> Recording (phone can go away)
+//   Connect -> Setup (where the sensor is: weight stack, or a spot on a 3D machine model; who trains in which order)
+//   -> Recording (phone can go away)
 //   -> Downloading -> Review (sets per person, reps, weights) -> my sets are written into this exercise.
 // Plain English on purpose (deliberate deviation, see LIFTIQ-FORK.md). Design: docs/SESSION_RECORDING_DESIGN.md (LiftIQ repo).
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useUI } from '../store/useUI.js'
 import { useStore } from '../store/useStore.js'
 import { Button, Segmented, Stepper, TextField } from '../components/ui.jsx'
@@ -12,12 +13,26 @@ import { sensorStore } from './mini-store.js'
 import { getSensor } from './controller.js'
 import { analyzeSession, reviewRows, ignoredSegments, cyclePerson, planWrite, sessionCsv, rawSessionCsv, ME } from './session-review.js'
 import { mmss } from './format.js'
+import { MACHINES, machineById, spotOf, suggestMachine, linearFromAngular, placementMount } from './machines.js'
 import PKG from './vendor/liftiq-sensor/VERSION.json'
 
 const PEOPLE_KEY = 'liftiq.people'
 const MOUNT_KEY = 'liftiq.mount.'
 const SESSIONS_KEY = 'liftiq.sessions'
-const MOUNTS = [{ value: 'stack', label: 'Weight stack' }, { value: 'rotary', label: 'Moving arm' }, { value: 'auto', label: 'Not sure' }]
+const PLACES = [{ value: 'stack', label: 'Weight stack' }, { value: 'machine', label: 'On the machine' }, { value: 'auto', label: 'Not sure' }]
+// three.js comes with this component only, so it loads when someone opens the 3D view
+const Machine3D = lazy(() => import('./Machine3D.jsx'))
+
+/** Stored placement per exercise: { kind: 'stack' | 'machine' | 'auto', machine, spot } (older builds stored a mount string). */
+function readPlacement(entryId, suggested) {
+  const v = read(MOUNT_KEY + entryId, null)
+  if (v && typeof v === 'object' && v.kind) return v
+  if (v === 'stack') return { kind: 'stack' }
+  if (v === 'rotary') return { kind: 'machine', machine: suggested || 'lever-pulldown', spot: null }
+  if (suggested && suggested !== 'cable-stack') return { kind: 'machine', machine: suggested, spot: null }
+  return { kind: suggested === 'cable-stack' ? 'stack' : 'auto' }
+}
+
 
 const read = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d } catch { return d } }
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* storage full or blocked */ } }
@@ -29,7 +44,7 @@ function download(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-/** ctx: { entryIdx, entryId, title, unit, sensor? } */
+/** ctx: { entryIdx, entryId, title, equipment, unit, sensor? } */
 export function openSessionSheet(ctx) {
   const sensor = ctx.sensor || getSensor()
   let handle = null
@@ -64,14 +79,37 @@ function People({ people, setPeople }) {
   </div>
 }
 
-function SessionSheet({ entryIdx, entryId, title, unit = 'kg', sensor, close, lock }) {
+function Placement({ placement, setPlacement }) {
+  const model = placement.kind === 'machine' ? machineById(placement.machine) || MACHINES[1] : null
+  return <div>
+    <div className="muted small" style={{ marginBottom: 6 }}>Where is the sensor?</div>
+    <Segmented options={PLACES} value={placement.kind} onChange={kind => setPlacement(kind === 'machine'
+      ? { kind, machine: placement.machine || 'lever-pulldown', spot: placement.spot ?? null } : { ...placement, kind })} />
+    {placement.kind === 'stack' && <div className="dim small" style={{ margin: '6px 0 0' }}>On the top plate of the weight stack: it moves up and down.</div>}
+    {placement.kind === 'auto' && <div className="dim small" style={{ margin: '6px 0 0' }}>The method is picked from the recording.</div>}
+    {model && <div style={{ marginTop: 10 }}>
+      <label className="muted small" style={{ display: 'block', marginBottom: 4 }} htmlFor="liftiq-machine">Machine</label>
+      <select id="liftiq-machine" className="field" value={model.id} style={{ width: '100%', marginBottom: 8 }}
+        onChange={e => setPlacement({ kind: 'machine', machine: e.target.value, spot: null })}>
+        {MACHINES.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+      <Suspense fallback={<div className="muted small" style={{ padding: 20, textAlign: 'center' }}>Loading the 3D view…</div>}>
+        <Machine3D model={model} selected={placement.spot} onSelect={spot => setPlacement({ kind: 'machine', machine: model.id, spot })} />
+      </Suspense>
+    </div>}
+  </div>
+}
+
+function SessionSheet({ entryIdx, entryId, title, equipment = '', unit = 'kg', sensor, close, lock }) {
   const s = sensorStore.use()
   const ss = s.session
   const connected = s.status === 'connected'
   const [people, setPeopleState] = useState(() => { const p = read(PEOPLE_KEY, [ME]); return Array.isArray(p) && p[0] === ME ? p : [ME] })
   const setPeople = p => { setPeopleState(p); write(PEOPLE_KEY, p) }
-  const [mount, setMountState] = useState(() => read(MOUNT_KEY + entryId, 'auto'))
-  const setMount = m => { setMountState(m); write(MOUNT_KEY + entryId, m) }
+  const [placement, setPlacementState] = useState(() => readPlacement(entryId, suggestMachine(title, equipment)))
+  const setPlacement = pl => { setPlacementState(pl); write(MOUNT_KEY + entryId, pl) }
+  const { mount, radiusM } = placementMount(placement)
+  const placed = placement.kind !== 'machine' || Boolean(spotOf(placement.machine, placement.spot))
   const [overrides, setOverrides] = useState({})
   const [edits, setEdits] = useState({})
   const [restored, setRestored] = useState([])
@@ -129,14 +167,12 @@ function SessionSheet({ entryIdx, entryId, title, unit = 'kg', sensor, close, lo
   if (ss.phase === 'idle' || ss.phase === 'error' || ss.phase === 'starting') {
     return <div className="liftiq-session">{header}
       {ss.error && <div className="small" role="alert" style={{ color: 'var(--red)', marginBottom: 10 }}>{ss.error}</div>}
-      <div className="muted small" style={{ marginBottom: 6 }}>Where is the sensor?</div>
-      <Segmented options={MOUNTS} value={mount} onChange={setMount} />
-      <div className="dim small" style={{ margin: '6px 0 16px' }}>
-        {mount === 'stack' ? 'On the top plate of the weight stack: it moves up and down.' : mount === 'rotary' ? 'On a lever or arm that swings: reps are counted from its angle.' : 'Decided from the recording.'}
-      </div>
+      <Placement placement={placement} setPlacement={setPlacement} />
+      <div style={{ height: 16 }} />
       <People people={people} setPeople={setPeople} />
       <div style={{ height: 16 }} />
-      <Button variant="primary" icon="play" disabled={ss.phase === 'starting'} onClick={() => sensor.sessionStart()}>Start session</Button>
+      <Button variant="primary" icon="play" disabled={ss.phase === 'starting' || !placed} onClick={() => sensor.sessionStart()}>Start session</Button>
+      {!placed && <div className="dim small" style={{ marginTop: 6 }}>Tap the spot where the sensor is first.</div>}
       <div className="dim small" style={{ marginTop: 8 }}>Then do all your sets. You can put the phone away; come back when the sensor comes off.</div>
       <div style={{ height: 6 }} />
       <Button variant="ghost" className="dim" onClick={close}>Cancel</Button>
@@ -189,6 +225,7 @@ function SessionSheet({ entryIdx, entryId, title, unit = 'kg', sensor, close, lo
         </div>
         <div className="dim small" style={{ marginTop: 2 }}>
           {r.meanSpeed === null ? '' : (r.unit === 'm/s' ? r.meanSpeed.toFixed(2) : Math.round(r.meanSpeed)) + ' ' + r.unit + ' mean peak'}
+          {r.meanSpeed !== null && r.unit !== 'm/s' && radiusM ? ' (about ' + linearFromAngular(r.meanSpeed, radiusM).toFixed(2) + ' m/s at the sensor)' : ''}
           {r.lossPct === null ? '' : ' · ' + Math.round(r.lossPct) + ' % slower at the end'}
           {r.restBeforeS ? ' · rest ' + mmss(r.restBeforeS) : ''}{r.restored ? ' · added by you' : ''}
         </div>

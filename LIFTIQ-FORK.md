@@ -180,3 +180,12 @@ name changes it and re-flows the rest), and "Save my N sets" writes the user's s
 then new rows; done, `at` stamped, `vbt` attached; tilt sets carry `vbt.unit: 'deg/s'`). Other people's sets are kept in
 localStorage `liftiq.sessions` (last 30) and in the "Everyone's sets" CSV. Simulator: `?liftiqSim=1&liftiqSpeed=8` records four
 sets of the bundled seated-row recording with rests and drops one download chunk in 50.
+
+## Sensor placement (stage 4)
+
+The session setup asks where the sensor is: Weight stack, On the machine, or Not sure. "On the machine" shows a 3D model of the
+machine type (`liftiq/machines.js`, drawn by `liftiq/Machine3D.jsx` with three.js 0.170.0, a lazily loaded chunk) with tappable
+spots; the spot decides how reps are counted and, on a lever, gives the distance to the pivot for an estimated linear speed. The
+choice is stored per exercise in localStorage `liftiq.mount.<exercise id>`. New dependency: `three` (MIT). Simulator data:
+`?liftiqSimData=lat` plays a lat pulldown recording on a lever arm (`public/liftiq-sim/lat-pulldown-2026-11-23-set2.csv`).
+
